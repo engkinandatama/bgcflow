@@ -5,54 +5,139 @@ import pandas as pd
 import re
 import glob
 
-def parse_bgc_gbk_files(bgc_dir):
+def parse_bgc_data(bgc_source, gff_dir=None):
     """
-    Fast pure-Python parser for antiSMASH region GenBank files.
-    Returns a dictionary mapping locus_tag -> dict of BGC metadata.
+    Parser for BGC metadata. Can read from antiSMASH region GenBank files
+    OR automatically map from df_regions_antismash_8.0.4.csv and GFF files.
     """
     bgc_map = {}
-    bgc_path = Path(bgc_dir)
-    if not bgc_path.exists():
-        return bgc_map
+    bgc_path = Path(bgc_source)
+    
+    # 1. First attempt: If CSV table provided or exists in parent directories
+    regions_csv = None
+    if bgc_path.is_file() and bgc_path.suffix == ".csv":
+        regions_csv = bgc_path
+    else:
+        candidates = [
+            bgc_path.parent / "tables" / "df_regions_antismash_8.0.4.csv",
+            Path("data/processed/Bacillus_velezensis_pangenome/tables/df_regions_antismash_8.0.4.csv"),
+            Path("/data/datadrive/6.USERS/beamslab/pangenome_velezensis/data/processed/Bacillus_velezensis_pangenome/tables/df_regions_antismash_8.0.4.csv")
+        ]
+        for c in candidates:
+            if c.exists():
+                regions_csv = c
+                break
 
-    gbk_files = list(bgc_path.rglob("*.region*.gbk"))
-    for gbk_file in gbk_files:
-        bgc_id = gbk_file.stem
-        strain = gbk_file.parent.name
-        bgc_type = "Unknown"
-        
+    # 2. Try parsing region GBK files if accessible
+    if bgc_path.is_dir():
+        gbk_files = list(bgc_path.rglob("*.region*.gbk"))
+        for gbk_file in gbk_files:
+            try:
+                with open(gbk_file, 'r', encoding='utf-8', errors='ignore') as f:
+                    content = f.read()
+                bgc_id = gbk_file.stem
+                strain = gbk_file.parent.name
+                bgc_type = "Unknown"
+                m_region = re.search(r'     region\s+[\d\.<>]+\n(?:      .*\n)*?\s+/product="([^"]+)"', content)
+                if m_region:
+                    bgc_type = m_region.group(1).strip()
+                else:
+                    m_cand = re.search(r'/product="([^"]+)"', content)
+                    if m_cand:
+                        bgc_type = m_cand.group(1).strip()
+
+                cds_blocks = re.findall(r'     CDS\s+[\w\(\)\d\.<>,]+\n((?:      .*\n)+)', content)
+                for block in cds_blocks:
+                    m_lt = re.search(r'/locus_tag="([^"]+)"', block)
+                    if m_lt:
+                        lt = m_lt.group(1).strip()
+                        m_gene = re.search(r'/gene="([^"]+)"', block)
+                        gene = m_gene.group(1).strip() if m_gene else ""
+                        m_prod = re.search(r'/product="([^"]+)"', block)
+                        prod = m_prod.group(1).strip() if m_prod else ""
+                        bgc_map[lt] = {
+                            'bgc_id': bgc_id,
+                            'bgc_type': bgc_type,
+                            'strain': strain,
+                            'gene_name': gene,
+                            'product': prod
+                        }
+            except Exception:
+                continue
+
+    # 3. Fallback to df_regions_antismash + GFFs if gbk parsing yielded 0 (e.g. symlink permission issues)
+    if len(bgc_map) == 0 and regions_csv and regions_csv.exists():
+        print(f"Reading BGC coordinates from {regions_csv}...", file=sys.stderr)
         try:
-            with open(gbk_file, 'r', encoding='utf-8', errors='ignore') as f:
-                content = f.read()
-        except Exception:
-            continue
+            df_reg = pd.read_csv(regions_csv)
+            # Find GFF search directory
+            if not gff_dir:
+                for cand in [Path("data/interim/prokka"), Path("/data/datadrive/6.USERS/engkinandatama/bgcflow/data/interim/prokka")]:
+                    if cand.exists():
+                        gff_dir = cand
+                        break
+            
+            if gff_dir and Path(gff_dir).exists():
+                # Build lookup of BGC regions per genome
+                # (genome_id, accession) -> list of (start, end, bgc_id, product)
+                reg_by_genome = {}
+                for _, r in df_reg.iterrows():
+                    gid = str(r['genome_id']).strip()
+                    acc = str(r['accession']).strip()
+                    st = int(r['start_pos'])
+                    en = int(r['end_pos'])
+                    bid = str(r['bgc_id']).strip()
+                    prod = str(r['product']).strip()
+                    known_desc = str(r.get('most_similar_known_cluster_description', ''))
+                    if known_desc and known_desc != 'nan':
+                        prod = f"{prod} ({known_desc})"
+                    reg_by_genome.setdefault(gid, []).append((acc, st, en, bid, prod))
 
-        # Extract BGC product/type from region feature or cand_cluster
-        m_region = re.search(r'     region\s+[\d\.<>]+\n(?:      .*\n)*?\s+/product="([^"]+)"', content)
-        if m_region:
-            bgc_type = m_region.group(1).strip()
-        else:
-            m_cand = re.search(r'/product="([^"]+)"', content)
-            if m_cand:
-                bgc_type = m_cand.group(1).strip()
+                for gid, regions in reg_by_genome.items():
+                    gff_file = Path(gff_dir) / gid / f"{gid}.gff"
+                    if gff_file.exists():
+                        try:
+                            with open(gff_file, 'r', encoding='utf-8', errors='ignore') as f:
+                                for line in f:
+                                    if line.startswith("#"):
+                                        continue
+                                    parts = line.strip().split("\t")
+                                    if len(parts) >= 9 and parts[2] == "CDS":
+                                        seqid = parts[0]
+                                        c_st = int(parts[3])
+                                        c_en = int(parts[4])
+                                        attrs = parts[8]
+                                        
+                                        # Extract locus_tag, product, gene
+                                        lt = ""
+                                        gname = ""
+                                        cprod = ""
+                                        for item in attrs.split(";"):
+                                            if item.startswith("locus_tag="):
+                                                lt = item[10:].strip()
+                                            elif item.startswith("ID=") and not lt:
+                                                lt = item[3:].strip()
+                                            elif item.startswith("gene="):
+                                                gname = item[5:].strip()
+                                            elif item.startswith("product="):
+                                                cprod = item[8:].strip()
 
-        # Extract CDS features
-        cds_blocks = re.findall(r'     CDS\s+[\w\(\)\d\.<>,]+\n((?:      .*\n)+)', content)
-        for block in cds_blocks:
-            m_lt = re.search(r'/locus_tag="([^"]+)"', block)
-            if m_lt:
-                lt = m_lt.group(1).strip()
-                m_gene = re.search(r'/gene="([^"]+)"', block)
-                gene = m_gene.group(1).strip() if m_gene else ""
-                m_prod = re.search(r'/product="([^"]+)"', block)
-                prod = m_prod.group(1).strip() if m_prod else ""
-                bgc_map[lt] = {
-                    'bgc_id': bgc_id,
-                    'bgc_type': bgc_type,
-                    'strain': strain,
-                    'gene_name': gene,
-                    'product': prod
-                }
+                                        if lt:
+                                            # Check if within any BGC region
+                                            for acc, b_st, b_en, bid, bprod in regions:
+                                                if (seqid == acc or len(regions) == 1) and (c_st <= b_en and c_en >= b_st):
+                                                    bgc_map[lt] = {
+                                                        'bgc_id': bid,
+                                                        'bgc_type': bprod,
+                                                        'strain': gid,
+                                                        'gene_name': gname,
+                                                        'product': cprod
+                                                    }
+                                                    break
+                        except Exception as e:
+                            pass
+        except Exception as e:
+            print(f"Error mapping BGCs from regions CSV: {e}", file=sys.stderr)
 
     return bgc_map
 
@@ -112,10 +197,10 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
         except Exception as e:
             print(f"Warning reading CAZyme CSV: {e}", file=sys.stderr)
 
-    # 2. Parse BGC region GenBanks
+    # 2. Parse BGC region GenBanks or table coordinates
     bgc_map = {}
     if bgc_dir:
-        bgc_map = parse_bgc_gbk_files(bgc_dir)
+        bgc_map = parse_bgc_data(bgc_dir)
     print(f"Loaded {len(cazyme_map)} CAZyme gene annotations and {len(bgc_map)} BGC CDS features.")
 
     # 3. Map homologous gene families via PPanGGOLiN matrix
