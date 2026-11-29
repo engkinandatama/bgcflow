@@ -144,7 +144,7 @@ def parse_bgc_data(bgc_source, gff_dir=None):
 def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, bgc_dir=None, overlap_csv_out=None):
     """
     Injects 4-way classification (BGC_only, CAZyme_only, BGC_and_CAZyme, Other)
-    and native Gephi <viz:color> into a PPanGGOLiN GEXF file.
+    and native Gephi <viz:color>/<viz:size> into a PPanGGOLiN GEXF file.
     Also exports an overlap report table.
     """
     gexf_in = Path(gexf_in)
@@ -332,10 +332,11 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
         graph = root.find('g:graph', ns) if ns else root.find('graph')
         node_attributes = ET.SubElement(graph, f"{tag_prefix}attributes", {'class': 'node', 'mode': 'static'})
 
-    # Find highest attribute id
+    # Find highest attribute id across node and edge classes; PPanGGOLiN numbers
+    # them from one sequence, so node-only ids would collide with edge ids
     max_id = 0
     attr_query = 'g:attribute' if ns else 'attribute'
-    for attr in node_attributes.findall(attr_query, ns):
+    for attr in root.iter(f"{tag_prefix}attribute"):
         try:
             max_id = max(max_id, int(attr.attrib.get('id', 0)))
         except ValueError:
@@ -373,22 +374,35 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
         for new_attr in new_attrs:
             node_attributes.append(new_attr)
 
-    # Color Palette definitions (RGBA) - Colorblind-safe (Tol / Okabe-Ito inspired)
-    # Other: Faint, muted neutral gray for background (#E0E0E0)
-    # BGC_only: High-contrast vermillion / reddish-orange (#D55E00) -> [213, 94, 0]
-    # CAZyme_only: High-contrast blue / sky blue (#0072B2) -> [0, 114, 178]
-    # BGC_and_CAZyme: High-contrast reddish purple / magenta (#CC79A7) -> [204, 121, 167]
-    COLOR_MAP = {
-        'BGC_and_CAZyme': {'r': '204', 'g': '121', 'b': '167', 'a': '1.0'},
-        'BGC_only':       {'r': '213', 'g': '94',  'b': '0',   'a': '1.0'},
-        'CAZyme_only':    {'r': '0',   'g': '114', 'b': '178', 'a': '1.0'},
-        'Other':          {'r': '224', 'g': '224', 'b': '224', 'a': '1.0'}
+    # Okabe-Ito colours, chosen so the three highlighted classes differ in hue
+    # (orange / blue / green) and not only in shade. BGC_and_CAZyme used to be
+    # reddish purple, which was hard to tell from BGC vermillion at small sizes.
+    COLOR_HEX = {
+        'BGC_and_CAZyme': '#009E73',  # bluish green
+        'BGC_only':       '#D55E00',  # vermillion
+        'CAZyme_only':    '#0072B2',  # blue
+        'Other':          '#BDBDBD',  # neutral gray
     }
+    # Gephi imports viz:size as is. PPanGGOLiN sizes nodes by genome count, which
+    # leaves accessory BGC/CAZyme families as dots next to large core nodes, so
+    # size by class instead (nb_genomes stays available as an attribute).
+    NODE_SIZE = {'BGC_and_CAZyme': 12, 'BGC_only': 7, 'CAZyme_only': 7, 'Other': 3}
+
+    def rgb(hex_color, fade=0.0):
+        r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+        return {k: str(round(v + (255 - v) * fade)) for k, v in zip('rgb', (r, g, b))}
+
+    def set_viz(elem, tag, values):
+        v = elem.find(f"{viz_prefix}{tag}")
+        if v is None:
+            v = ET.SubElement(elem, f"{viz_prefix}{tag}")
+        v.attrib.clear()
+        v.attrib.update(values)
 
     nodes_query = './/g:node' if ns else './/node'
+    edges_query = './/g:edge' if ns else './/edge'
     attvalues_query = 'g:attvalues' if ns else 'attvalues'
     attvalue_query = 'g:attvalue' if ns else 'attvalue'
-    viz_color_query = 'viz:color' if ns else '{*}color'
 
     nodes = root.findall(nodes_query, ns)
     status_counts = {'BGC_and_CAZyme': 0, 'BGC_only': 0, 'CAZyme_only': 0, 'Other': 0}
@@ -445,16 +459,9 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
         cur_status = meta['status']
         status_counts[cur_status] = status_counts.get(cur_status, 0) + 1
 
-        # Apply Gephi <viz:color>
-        col = COLOR_MAP[cur_status]
-        v_color = node.find(viz_color_query, ns)
-        if v_color is not None:
-            v_color.attrib['r'] = col['r']
-            v_color.attrib['g'] = col['g']
-            v_color.attrib['b'] = col['b']
-            v_color.attrib['a'] = col['a']
-        else:
-            ET.SubElement(node, f"{viz_prefix}color", {'r': col['r'], 'g': col['g'], 'b': col['b'], 'a': col['a']})
+        # Apply Gephi <viz:color> and <viz:size>; alpha must be 1 (PPanGGOLiN writes 0)
+        set_viz(node, 'color', {**rgb(COLOR_HEX[cur_status]), 'a': '1.0'})
+        set_viz(node, 'size', {'value': str(NODE_SIZE[cur_status])})
 
         # Append attribute values
         ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': bgc_caz_overlap_attr_id, 'value': cur_status})
@@ -464,6 +471,10 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
         ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': is_cazyme_attr_id, 'value': meta['is_cazyme']})
         ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': caz_fam_attr_id, 'value': meta['cazyme_family']})
         ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': caz_cls_attr_id, 'value': meta['cazyme_class']})
+
+    # Edges: light gray so they do not drown the node colours
+    for edge in root.findall(edges_query, ns):
+        set_viz(edge, 'color', {**rgb('#DDDDDD'), 'a': '1.0'})
 
     tree.write(str(gexf_out), encoding='utf-8', xml_declaration=True)
     print(f"Enriched {gexf_out.name}: {len(nodes)} nodes processed.")
