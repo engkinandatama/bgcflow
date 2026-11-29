@@ -83,11 +83,13 @@ def parse_bgc_data(bgc_dir, regions_csv=None, gff_dir=None):
              str(r['bgc_id']).strip(), prod))
 
     missing_gff = []
+    unplaced = []
     for gid, regions in reg_by_genome.items():
         gff_file = Path(gff_dir) / gid / f"{gid}.gff"
         if not gff_file.exists():
             missing_gff.append(gid)
             continue
+        cds = []  # (seqid, start, end, locus_tag, gene, product)
         with open(gff_file, 'r', encoding='utf-8', errors='ignore') as f:
             for line in f:
                 if line.startswith("##FASTA"):
@@ -97,10 +99,8 @@ def parse_bgc_data(bgc_dir, regions_csv=None, gff_dir=None):
                 parts = line.rstrip("\n").split("\t")
                 if len(parts) < 9 or parts[2] != "CDS":
                     continue
-                seqid, c_st, c_en, attrs = parts[0], int(parts[3]), int(parts[4]), parts[8]
-
                 lt = gname = cprod = ""
-                for item in attrs.split(";"):
+                for item in parts[8].split(";"):
                     if item.startswith("locus_tag="):
                         lt = item[10:].strip()
                     elif item.startswith("ID=") and not lt:
@@ -109,21 +109,38 @@ def parse_bgc_data(bgc_dir, regions_csv=None, gff_dir=None):
                         gname = item[5:].strip()
                     elif item.startswith("product="):
                         cprod = item[8:].strip()
-                if not lt:
-                    continue
+                if lt:
+                    cds.append((parts[0], int(parts[3]), int(parts[4]), lt, gname, cprod))
 
-                for acc, b_st, b_en, bid, bprod in regions:
-                    if (seqid == acc or len(regions) == 1) and (c_st <= b_en and c_en >= b_st):
-                        bgc_map[lt] = {
-                            'bgc_id': bid,
-                            'bgc_type': bprod,
-                            'strain': gid,
-                            'gene_name': gname,
-                            'product': cprod,
-                        }
-                        break
+        # Contig names normally match the antiSMASH accessions. If they do not
+        # (renamed contigs), coordinates alone are only unambiguous when the
+        # genome is a single contig; otherwise the genome is skipped rather
+        # than matching CDS on the wrong contig.
+        seqids = {c[0] for c in cds}
+        if seqids & {r[0] for r in regions}:
+            ignore_seqid = False
+        elif len(seqids) == 1:
+            ignore_seqid = True
+        else:
+            unplaced.append(gid)
+            continue
+
+        for seqid, c_st, c_en, lt, gname, cprod in cds:
+            for acc, b_st, b_en, bid, bprod in regions:
+                if (ignore_seqid or seqid == acc) and c_st <= b_en and c_en >= b_st:
+                    bgc_map[lt] = {
+                        'bgc_id': bid,
+                        'bgc_type': bprod,
+                        'strain': gid,
+                        'gene_name': gname,
+                        'product': cprod,
+                    }
+                    break
     if missing_gff:
         warn(f"no GFF for {len(missing_gff)} genome(s) with BGCs: {', '.join(missing_gff)}")
+    if unplaced:
+        warn(f"contig names in GFF do not match antiSMASH accessions for {len(unplaced)} "
+             f"multi-contig genome(s), their BGCs are not mapped: {', '.join(unplaced)}")
     if not bgc_map:
         warn("regions table and GFFs gave no BGC CDS; no node will be labelled BGC")
     return bgc_map
@@ -321,11 +338,13 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
     is_cazyme_attr_id = str(max_id + 5)
     caz_fam_attr_id = str(max_id + 6)
     caz_cls_attr_id = str(max_id + 7)
+    bgc_id_attr_id = str(max_id + 10)  # +8/+9 are the focal strain attributes
 
     # Define new attribute elements ordered right after 'product'
     new_attrs = [
         ET.Element(f"{tag_prefix}attribute", {'id': bgc_caz_overlap_attr_id, 'title': 'bgc_cazyme_overlap', 'type': 'string'}),
         ET.Element(f"{tag_prefix}attribute", {'id': bgc_type_attr_id, 'title': 'bgc_type', 'type': 'string'}),
+        ET.Element(f"{tag_prefix}attribute", {'id': bgc_id_attr_id, 'title': 'bgc_id', 'type': 'string'}),
         ET.Element(f"{tag_prefix}attribute", {'id': caz_fam_attr_id, 'title': 'cazyme_family', 'type': 'string'}),
         ET.Element(f"{tag_prefix}attribute", {'id': caz_cls_attr_id, 'title': 'cazyme_class', 'type': 'string'}),
         ET.Element(f"{tag_prefix}attribute", {'id': is_bgc_attr_id, 'title': 'is_bgc', 'type': 'string'}),
@@ -428,6 +447,7 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
             found_caz = set()
             found_cls = set()
             found_bgc = set()
+            found_bgc_ids = set()
             for attval in attvalues.findall(attvalue_query, ns):
                 val = str(attval.attrib.get('value', ''))
                 for gid in val.replace(";", " ").replace(",", " ").split():
@@ -437,7 +457,8 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
                         found_cls.update(cazyme_map[t]['classes'])
                     if t in bgc_map:
                         found_bgc.add(bgc_map[t]['bgc_type'])
-            
+                        found_bgc_ids.add(bgc_map[t]['bgc_id'])
+
             is_c = len(found_caz) > 0
             is_b = len(found_bgc) > 0
             if is_b and is_c:
@@ -452,6 +473,7 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
                 'status': st,
                 'is_bgc': "True" if is_b else "False",
                 'bgc_type': ";".join(sorted(found_bgc)) if found_bgc else "None",
+                'bgc_id': ";".join(sorted(found_bgc_ids)) if found_bgc_ids else "None",
                 'is_cazyme': "True" if is_c else "False",
                 'cazyme_family': ";".join(sorted(found_caz)) if found_caz else "None",
                 'cazyme_class': ";".join(sorted(found_cls)) if found_cls else "Non-CAZyme"
@@ -488,6 +510,7 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
         ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': overlap_attr_id, 'value': cur_status})
         ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': is_bgc_attr_id, 'value': meta['is_bgc']})
         ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': bgc_type_attr_id, 'value': meta['bgc_type']})
+        ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': bgc_id_attr_id, 'value': meta['bgc_id']})
         ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': is_cazyme_attr_id, 'value': meta['is_cazyme']})
         ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': caz_fam_attr_id, 'value': meta['cazyme_family']})
         ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': caz_cls_attr_id, 'value': meta['cazyme_class']})
