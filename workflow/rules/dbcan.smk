@@ -35,25 +35,15 @@ rule dbcan_summary:
     input:
         tsv = lambda wildcards: [f"data/interim/dbcan/{s}/{s}_cazyme.tsv" for s in PEP_PROJECTS[wildcards.name].sample_table["genome_id"]]
     output:
-        csv = "data/processed/{name}/tables/df_cazyme.csv"
-
+        csv = "data/processed/{name}/tables/df_cazyme.csv",
+        matrix = "data/processed/{name}/tables/df_cazyme_matrix.csv"
     conda:
         "../envs/dbcan.yaml"
     log:
         "logs/dbcan/dbcan_summary_{name}.log"
     shell:
         """
-        python -c "
-import pandas as pd
-from pathlib import Path
-inputs = [Path(p) for p in '{input.tsv}'.split()]
-dfs = [pd.read_csv(p, sep='\t') for p in inputs if p.exists() and p.stat().st_size > 0]
-if dfs:
-    df_all = pd.concat(dfs, ignore_index=True).drop_duplicates()
-else:
-    df_all = pd.DataFrame(columns=['gene_id', 'cazyme_family', 'cazyme_class', 'evalue', 'score', 'coverage', 'hmm_from', 'hmm_to'])
-df_all.to_csv('{output.csv}', index=False)
-" 2>> {log}
+        python workflow/bgcflow/bgcflow/data/summarize_dbcan.py {output.csv} {output.matrix} {input.tsv} 2>> {log}
         """
 
 rule enrich_ppanggolin_gexf:
