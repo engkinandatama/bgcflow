@@ -284,7 +284,7 @@ dbcan:
   references:
   - "Zhang H et al. (2018) dbCAN2: a meta server for automated carbohydrate-active enzyme annotation. Nucleic Acids Research 46(W1): W95-W101. https://doi.org/10.1093/nar/gky418"
 cazyme_gexf:
-  final_output: "data/processed/{name}/ppanggolin/genome_roary/gexf/pangenomeGraph_annotated.gexf"
+  final_output: "data/processed/{name}/ppanggolin/genome/pangenomeGraph_annotated.gexf"
   description: PPanGGOLiN pangenome graph enriched with CAZyme family node attributes for Gephi visualization
   category: Comparative Genomics
   link:

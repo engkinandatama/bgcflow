@@ -48,13 +48,13 @@ rule dbcan_summary:
 
 rule enrich_ppanggolin_gexf:
     input:
-        gexf = "data/processed/{name}/ppanggolin/genome_roary/gexf/pangenomeGraph.gexf",
-        pangenome_csv = "data/processed/{name}/ppanggolin/genome_roary/gene_pres_abs",
+        # write_pangenome is a directory output holding pangenomeGraph.gexf and matrix.csv
+        pangenome = "data/processed/{name}/ppanggolin/genome/write_pangenome",
         cazyme_csv = "data/processed/{name}/tables/df_cazyme.csv",
         bgc_dir = f"data/interim/bgcs/{{name}}/{dependency_version['antismash']}",
         regions_csv = f"data/processed/{{name}}/tables/df_regions_antismash_{dependency_version['antismash']}.csv"
     output:
-        gexf_annotated = "data/processed/{name}/ppanggolin/genome_roary/gexf/pangenomeGraph_annotated.gexf",
+        gexf_annotated = "data/processed/{name}/ppanggolin/genome/pangenomeGraph_annotated.gexf",
         overlap_csv = "data/processed/{name}/tables/df_bgc_cazyme_overlap.csv"
     params:
         # Optional genome_id to highlight in Gephi, set as `focal_strain` in the project PEP yaml
@@ -67,7 +67,7 @@ rule enrich_ppanggolin_gexf:
     shell:
         """
         python workflow/bgcflow/bgcflow/data/inject_gexf_metadata.py \
-            {input.gexf} {input.pangenome_csv} {input.cazyme_csv} {output.gexf_annotated} \
+            {input.pangenome}/pangenomeGraph.gexf {input.pangenome} {input.cazyme_csv} {output.gexf_annotated} \
             --bgc-dir {input.bgc_dir} --overlap-csv {output.overlap_csv} \
             --regions-csv {input.regions_csv} --gff-dir {params.gff_dir} \
             --focal-strain '{params.focal}' 2>> {log}
