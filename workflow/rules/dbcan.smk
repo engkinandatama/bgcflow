@@ -28,7 +28,7 @@ rule dbcan_annotate:
         "logs/dbcan/dbcan_annotate_{strains}.log"
     shell:
         """
-        python workflow/bgcflow/bgcflow/data/run_dbcan_pyhmmer.py {input.faa} {input.hmm} {output.tsv} 2>> {log}
+        python workflow/bgcflow/bgcflow/data/run_dbcan_pyhmmer.py {input.faa} {input.hmm} {output.tsv} {wildcards.strains} 2>> {log}
         """
 
 rule dbcan_summary:
