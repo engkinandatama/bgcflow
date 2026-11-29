@@ -55,12 +55,15 @@ rule enrich_ppanggolin_gexf:
     output:
         gexf_annotated = "data/processed/{name}/ppanggolin/genome_roary/gexf/pangenomeGraph_annotated.gexf",
         overlap_csv = "data/processed/{name}/tables/df_bgc_cazyme_overlap.csv"
+    params:
+        # Optional genome_id to highlight in Gephi, set as `focal_strain` in the project PEP yaml
+        focal = lambda wildcards: PEP_PROJECTS[wildcards.name].config.get("focal_strain", "") or ""
     conda:
         "../envs/dbcan.yaml"
     log:
         "logs/ppanggolin/enrich_gexf_{name}.log"
     shell:
         """
-        python workflow/bgcflow/bgcflow/data/inject_gexf_metadata.py {input.gexf} {input.pangenome_csv} {input.cazyme_csv} {output.gexf_annotated} {input.bgc_dir} {output.overlap_csv} 2>> {log}
+        python workflow/bgcflow/bgcflow/data/inject_gexf_metadata.py {input.gexf} {input.pangenome_csv} {input.cazyme_csv} {output.gexf_annotated} {input.bgc_dir} {output.overlap_csv} '{params.focal}' 2>> {log}
         """
 

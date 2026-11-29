@@ -141,10 +141,13 @@ def parse_bgc_data(bgc_source, gff_dir=None):
 
     return bgc_map
 
-def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, bgc_dir=None, overlap_csv_out=None):
+def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, bgc_dir=None, overlap_csv_out=None,
+                                  focal_strain=None):
     """
     Injects 4-way classification (BGC_only, CAZyme_only, BGC_and_CAZyme, Other)
     and native Gephi <viz:color>/<viz:size> into a PPanGGOLiN GEXF file.
+    If focal_strain (a genome id) is given, families absent from it are faded,
+    families unique to it are enlarged, and its edges are drawn darker.
     Also exports an overlap report table.
     """
     gexf_in = Path(gexf_in)
@@ -387,6 +390,7 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
     # leaves accessory BGC/CAZyme families as dots next to large core nodes, so
     # size by class instead (nb_genomes stays available as an attribute).
     NODE_SIZE = {'BGC_and_CAZyme': 12, 'BGC_only': 7, 'CAZyme_only': 7, 'Other': 3}
+    FADE = 0.8  # blend toward white for families absent from the focal strain
 
     def rgb(hex_color, fade=0.0):
         r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
@@ -399,6 +403,34 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
         v.attrib.clear()
         v.attrib.update(values)
 
+    def attr_id_by_title(attr_class, title):
+        for attrs in root.findall(attrs_query, ns):
+            if attrs.attrib.get('class') == attr_class:
+                for a in attrs.findall(attr_query, ns):
+                    if a.attrib.get('title') == title:
+                        return a.attrib.get('id')
+        return None
+
+    # Focal strain: PPanGGOLiN writes one node attribute and one edge attribute
+    # per genome, titled by genome id, holding that genome's genes/edge count.
+    focal_node_attr = focal_edge_attr = None
+    if focal_strain:
+        focal_node_attr = attr_id_by_title('node', focal_strain)
+        focal_edge_attr = attr_id_by_title('edge', focal_strain)
+        if focal_node_attr is None:
+            print(f"Warning: focal strain '{focal_strain}' is not a genome in {gexf_in.name}; "
+                  f"no strain highlighting applied", file=sys.stderr)
+            focal_strain = None
+    nb_genomes_attr = attr_id_by_title('node', 'nb_genomes')
+
+    if focal_strain:
+        focal_attr_id = str(max_id + 8)
+        focal_lt_attr_id = str(max_id + 9)
+        node_attributes.append(ET.Element(f"{tag_prefix}attribute",
+                                          {'id': focal_attr_id, 'title': 'focal_strain', 'type': 'string'}))
+        node_attributes.append(ET.Element(f"{tag_prefix}attribute",
+                                          {'id': focal_lt_attr_id, 'title': 'focal_locus_tag', 'type': 'string'}))
+
     nodes_query = './/g:node' if ns else './/node'
     edges_query = './/g:edge' if ns else './/edge'
     attvalues_query = 'g:attvalues' if ns else 'attvalues'
@@ -406,6 +438,7 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
 
     nodes = root.findall(nodes_query, ns)
     status_counts = {'BGC_and_CAZyme': 0, 'BGC_only': 0, 'CAZyme_only': 0, 'Other': 0}
+    focal_counts = {'unique': 0, 'shared': 0, 'absent': 0}
 
     for node in nodes:
         node_id = str(node.attrib.get('id', '')).strip()
@@ -459,9 +492,28 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
         cur_status = meta['status']
         status_counts[cur_status] = status_counts.get(cur_status, 0) + 1
 
+        # Focal strain presence: unique (only in focal), shared, or absent
+        fade = 0.0
+        size = NODE_SIZE[cur_status]
+        if focal_strain:
+            values = {a.attrib.get('for'): a.attrib.get('value', '')
+                      for a in attvalues.findall(attvalue_query, ns)}
+            focal_lt = values.get(focal_node_attr, '').strip()
+            if not focal_lt:
+                presence = 'absent'
+                fade = FADE
+            elif values.get(nb_genomes_attr, '').strip() == '1':
+                presence = 'unique'
+                size = round(size * 1.5)
+            else:
+                presence = 'shared'
+            focal_counts[presence] += 1
+            ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': focal_attr_id, 'value': presence})
+            ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': focal_lt_attr_id, 'value': focal_lt or 'None'})
+
         # Apply Gephi <viz:color> and <viz:size>; alpha must be 1 (PPanGGOLiN writes 0)
-        set_viz(node, 'color', {**rgb(COLOR_HEX[cur_status]), 'a': '1.0'})
-        set_viz(node, 'size', {'value': str(NODE_SIZE[cur_status])})
+        set_viz(node, 'color', {**rgb(COLOR_HEX[cur_status], fade), 'a': '1.0'})
+        set_viz(node, 'size', {'value': str(size)})
 
         # Append attribute values
         ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': bgc_caz_overlap_attr_id, 'value': cur_status})
@@ -472,18 +524,31 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
         ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': caz_fam_attr_id, 'value': meta['cazyme_family']})
         ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': caz_cls_attr_id, 'value': meta['cazyme_class']})
 
-    # Edges: light gray so they do not drown the node colours
+    # Edges: light gray so they do not drown the node colours. With a focal
+    # strain, its own adjacencies are drawn darker, tracing its genome
+    # through the graph.
     for edge in root.findall(edges_query, ns):
-        set_viz(edge, 'color', {**rgb('#DDDDDD'), 'a': '1.0'})
+        on_focal = False
+        if focal_edge_attr is not None:
+            attvalues = edge.find(attvalues_query, ns)
+            if attvalues is not None:
+                for a in attvalues.findall(attvalue_query, ns):
+                    if a.attrib.get('for') == focal_edge_attr and a.attrib.get('value', '0') not in ('', '0'):
+                        on_focal = True
+                        break
+        set_viz(edge, 'color', {**rgb('#555555' if on_focal else '#DDDDDD'), 'a': '1.0'})
 
     tree.write(str(gexf_out), encoding='utf-8', xml_declaration=True)
     print(f"Enriched {gexf_out.name}: {len(nodes)} nodes processed.")
     print(f"Status breakdown: {status_counts}")
+    if focal_strain:
+        print(f"Focal strain {focal_strain}: {focal_counts}")
 
 if __name__ == "__main__":
     if len(sys.argv) < 5:
-        print("Usage: python inject_gexf_metadata.py <gexf_in> <pangenome_csv> <cazyme_csv> <gexf_out> [bgc_dir] [overlap_csv_out]")
+        print("Usage: python inject_gexf_metadata.py <gexf_in> <pangenome_csv> <cazyme_csv> <gexf_out> [bgc_dir] [overlap_csv_out] [focal_strain]")
         sys.exit(1)
     bgc_dir_arg = sys.argv[5] if len(sys.argv) > 5 else None
     overlap_csv_arg = sys.argv[6] if len(sys.argv) > 6 else None
-    inject_cazyme_and_bgc_to_gexf(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], bgc_dir_arg, overlap_csv_arg)
+    focal_arg = sys.argv[7] if len(sys.argv) > 7 and sys.argv[7] else None
+    inject_cazyme_and_bgc_to_gexf(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], bgc_dir_arg, overlap_csv_arg, focal_arg)
