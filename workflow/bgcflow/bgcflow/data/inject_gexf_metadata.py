@@ -10,6 +10,11 @@ def warn(msg):
     print(f"Warning: {msg}", file=sys.stderr)
 
 
+def coord(value):
+    """Parse a feature coordinate, dropping the partial-gene markers '<' and '>'."""
+    return int(float(str(value).strip().strip("<>")))
+
+
 def parse_bgc_data(bgc_dir, regions_csv=None, gff_dir=None):
     """
     Map CDS locus tags to BGC metadata.
@@ -79,7 +84,7 @@ def parse_bgc_data(bgc_dir, regions_csv=None, gff_dir=None):
         if known_desc and known_desc != 'nan':
             prod = f"{prod} ({known_desc})"
         reg_by_genome.setdefault(str(r['genome_id']).strip(), []).append(
-            (str(r['accession']).strip(), int(r['start_pos']), int(r['end_pos']),
+            (str(r['accession']).strip(), coord(r['start_pos']), coord(r['end_pos']),
              str(r['bgc_id']).strip(), prod))
 
     missing_gff = []
@@ -110,7 +115,7 @@ def parse_bgc_data(bgc_dir, regions_csv=None, gff_dir=None):
                     elif item.startswith("product="):
                         cprod = item[8:].strip()
                 if lt:
-                    cds.append((parts[0], int(parts[3]), int(parts[4]), lt, gname, cprod))
+                    cds.append((parts[0], coord(parts[3]), coord(parts[4]), lt, gname, cprod))
 
         # Contig names normally match the antiSMASH accessions. If they do not
         # (renamed contigs), coordinates alone are only unambiguous when the
