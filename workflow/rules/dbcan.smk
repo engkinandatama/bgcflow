@@ -22,13 +22,15 @@ rule dbcan_annotate:
         hmm = rules.install_dbcan_db.output.hmm
     output:
         tsv = "data/interim/dbcan/{strains}/{strains}_cazyme.tsv"
+    # pyhmmer would otherwise use every core per job and ignore --cores
+    threads: 4
     conda:
         "../envs/dbcan.yaml"
     log:
         "logs/dbcan/dbcan_annotate_{strains}.log"
     shell:
         """
-        python workflow/bgcflow/bgcflow/data/run_dbcan_pyhmmer.py {input.faa} {input.hmm} {output.tsv} {wildcards.strains} 2>> {log}
+        python workflow/bgcflow/bgcflow/data/run_dbcan_pyhmmer.py {input.faa} {input.hmm} {output.tsv} {wildcards.strains} {threads} 2>> {log}
         """
 
 rule dbcan_summary:

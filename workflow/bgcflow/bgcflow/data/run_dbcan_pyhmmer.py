@@ -53,12 +53,13 @@ def resolve_overlaps(df, max_overlap=0.5):
     return pd.DataFrame(kept_rows, columns=df.columns)
 
 
-def run_dbcan_hmm(faa_path, hmm_db_path, output_tsv, strain=None,
+def run_dbcan_hmm(faa_path, hmm_db_path, output_tsv, strain=None, cpus=1,
                   evalue_cutoff=1e-15, coverage_cutoff=0.35):
     """
     Scan protein sequences in faa_path against dbCAN HMM database using pyhmmer.
     Filters by E-value and HMM coverage (dbCAN defaults), then resolves
     overlapping hits so that each protein region carries a single family.
+    `cpus` caps the worker threads; pyhmmer's own default (0) uses every core.
     """
     faa_path = Path(faa_path)
     hmm_db_path = Path(hmm_db_path)
@@ -74,7 +75,7 @@ def run_dbcan_hmm(faa_path, hmm_db_path, output_tsv, strain=None,
     with pyhmmer.plan7.HMMFile(str(hmm_db_path)) as hmm_file:
         hmms = list(hmm_file)
 
-    for hmm, top_hits in zip(hmms, pyhmmer.hmmsearch(hmms, sequences)):
+    for hmm, top_hits in zip(hmms, pyhmmer.hmmsearch(hmms, sequences, cpus=cpus)):
         h_name = hmm.name.decode('utf-8') if isinstance(hmm.name, bytes) else str(hmm.name)
         cazyme_family = h_name.replace('.hmm', '')
         hmm_len = hmm.M
@@ -116,7 +117,9 @@ def run_dbcan_hmm(faa_path, hmm_db_path, output_tsv, strain=None,
 
 if __name__ == "__main__":
     if len(sys.argv) < 4:
-        print("Usage: python run_dbcan_pyhmmer.py <faa_path> <hmm_db_path> <output_tsv> [strain]")
+        print("Usage: python run_dbcan_pyhmmer.py <faa_path> <hmm_db_path> <output_tsv> "
+              "[strain] [cpus]")
         sys.exit(1)
     run_dbcan_hmm(sys.argv[1], sys.argv[2], sys.argv[3],
-                  strain=sys.argv[4] if len(sys.argv) > 4 else None)
+                  strain=sys.argv[4] if len(sys.argv) > 4 else None,
+                  cpus=int(sys.argv[5]) if len(sys.argv) > 5 else 1)
