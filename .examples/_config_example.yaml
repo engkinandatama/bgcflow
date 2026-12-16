@@ -45,6 +45,10 @@ pipelines:
   deeptfactor-roary: FALSE
   cblaster-genome: FALSE
   cblaster-bgc: FALSE
+  ppanggolin: FALSE
+  ppanggolin_roary: FALSE
+  dbcan: FALSE
+  cazyme_gexf: FALSE
 
 #### RESOURCES CONFIGURATION ####
 # resources : the location of the resources to run the rule.

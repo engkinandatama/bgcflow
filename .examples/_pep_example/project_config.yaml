@@ -10,6 +10,10 @@ input_folder: "."
 prokka-db: prokka-db.csv
 #gtdb-tax: gtdbtk.bac120.summary.tsv
 
+# Optional: genome_id from samples.csv to highlight in the annotated
+# pangenome graph (cazyme_gexf). Families absent from it are faded.
+#focal_strain: P8-2B-3.1
+
 #### RULE CONFIGURATION ####
 # rules: set value to TRUE if you want to run the analysis or FALSE if you don't
 rules:
@@ -33,3 +37,9 @@ rules:
   cblaster-genome: TRUE
   cblaster-bgc: TRUE
   gecco: TRUE
+  ppanggolin: TRUE
+  # ppanggolin_roary clusters with Roary first; slow and not needed by cazyme_gexf
+  ppanggolin_roary: FALSE
+  dbcan: TRUE
+  # Gephi GEXF coloured by BGC/CAZyme, built on the ppanggolin pangenome
+  cazyme_gexf: TRUE
