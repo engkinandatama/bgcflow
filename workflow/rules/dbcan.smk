@@ -57,7 +57,9 @@ rule enrich_ppanggolin_gexf:
         regions_csv = f"data/processed/{{name}}/tables/df_regions_antismash_{dependency_version['antismash']}.csv"
     output:
         gexf_annotated = "data/processed/{name}/ppanggolin/genome/pangenomeGraph_annotated.gexf",
-        overlap_csv = "data/processed/{name}/tables/df_bgc_cazyme_overlap.csv"
+        overlap_csv = "data/processed/{name}/tables/df_bgc_cazyme_overlap.csv",
+        family_csv = "data/processed/{name}/tables/df_pangenome_family_support.csv",
+        genes_csv = "data/processed/{name}/tables/df_pangenome_genes.csv"
     params:
         # Optional genome_id to highlight in Gephi, set as `focal_strain` in the project PEP yaml
         focal = lambda wildcards: PEP_PROJECTS[wildcards.name].config.get("focal_strain", "") or "",
@@ -72,6 +74,7 @@ rule enrich_ppanggolin_gexf:
             {input.pangenome}/pangenomeGraph.gexf {input.pangenome} {input.cazyme_csv} {output.gexf_annotated} \
             --bgc-dir {input.bgc_dir} --overlap-csv {output.overlap_csv} \
             --regions-csv {input.regions_csv} --gff-dir {params.gff_dir} \
-            --focal-strain '{params.focal}' 2>> {log}
+            --family-csv {output.family_csv} --genes-csv {output.genes_csv} \
+            --focal-strain '{params.focal}' &>> {log}
         """
 

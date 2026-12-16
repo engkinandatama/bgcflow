@@ -1,4 +1,5 @@
 import argparse
+import csv
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -150,14 +151,27 @@ def parse_bgc_data(bgc_dir, regions_csv=None, gff_dir=None):
         warn("regions table and GFFs gave no BGC CDS; no node will be labelled BGC")
     return bgc_map
 
+# Roary-format columns in PPanGGOLiN's matrix.csv that are not genomes
+MATRIX_META_COLS = {
+    "Gene", "Non-unique Gene name", "Annotation", "No. isolates", "No. sequences",
+    "Avg sequences per isolate", "Genome Fragment", "Order within Fragment",
+    "Accessory Fragment", "Accessory Order with Fragment", "QC",
+    "Min group size nuc", "Max group size nuc", "Avg group size nuc",
+}
+
+
 def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, bgc_dir, overlap_csv_out,
-                                  focal_strain=None, regions_csv=None, gff_dir=None):
+                                  focal_strain=None, regions_csv=None, gff_dir=None,
+                                  family_csv_out=None, genes_csv_out=None):
     """
     Injects 4-way classification (BGC_only, CAZyme_only, BGC_and_CAZyme, Other)
     and native Gephi <viz:color>/<viz:size> into a PPanGGOLiN GEXF file.
     If focal_strain (a genome id) is given, families absent from it are faded,
     families unique to it are enlarged, and its edges are drawn darker.
-    Also exports an overlap report table.
+    Also exports an overlap report table and, when the paths are given:
+      family_csv_out - one row per gene family: in how many genomes it occurs
+                       and in how many of those its genes are CAZymes / in a BGC
+      genes_csv_out  - one row per gene: family, genome, and its own annotation
     """
     gexf_in = Path(gexf_in)
     gexf_out = Path(gexf_out)
@@ -215,8 +229,17 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
     if pangenome_file and pangenome_file.exists() and pangenome_file.stat().st_size > 0:
         df_pan = pd.read_csv(pangenome_file, dtype=str, low_memory=False)
         gene_col = "Gene" if "Gene" in df_pan.columns else df_pan.columns[0]
-        meta_cols = {"Gene", "Non-unique Gene name", "Annotation", "No. isolates", "No. sequences", "Avg sequences per isolate", "Genome Fragment"}
-        sample_cols = [c for c in df_pan.columns if c not in meta_cols]
+        sample_cols = [c for c in df_pan.columns if c not in MATRIX_META_COLS]
+        if focal_strain and focal_strain not in sample_cols:
+            warn(f"focal strain '{focal_strain}' is not a genome column of {pangenome_file.name}")
+
+        genes_fh = genes_writer = None
+        if genes_csv_out:
+            Path(genes_csv_out).parent.mkdir(parents=True, exist_ok=True)
+            genes_fh = open(genes_csv_out, "w", newline="")
+            genes_writer = csv.writer(genes_fh)
+            genes_writer.writerow(["gene_family", "genome_id", "gene_id", "cazyme_family", "bgc_id", "bgc_type"])
+        family_rows = []
 
         for _, row in df_pan.iterrows():
             fam = str(row[gene_col]).strip()
@@ -224,6 +247,11 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
             fam_caz_classes = set()
             fam_bgc_types = set()
             fam_bgc_ids = set()
+            # Genomes holding the family, and those where one of its genes
+            # itself carries the annotation: the family label is a union over
+            # all members, so these counts show how well it is supported.
+            genomes, caz_genomes, bgc_genomes = set(), set(), set()
+            focal_caz, focal_bgc = set(), set()
 
             for sc in sample_cols:
                 val = str(row.get(sc, ""))
@@ -231,12 +259,30 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
                     for token in val.replace("\t", " ").replace(";", " ").split():
                         t = token.strip()
                         gene_to_family[t] = fam
+                        genomes.add(sc)
+                        caz = bgc = None
                         if t in cazyme_map:
-                            fam_caz_fams.update(cazyme_map[t]['families'])
-                            fam_caz_classes.update(cazyme_map[t]['classes'])
+                            caz = cazyme_map[t]
+                            fam_caz_fams.update(caz['families'])
+                            fam_caz_classes.update(caz['classes'])
+                            caz_genomes.add(sc)
                         if t in bgc_map:
-                            fam_bgc_types.add(bgc_map[t]['bgc_type'])
-                            fam_bgc_ids.add(bgc_map[t]['bgc_id'])
+                            bgc = bgc_map[t]
+                            fam_bgc_types.add(bgc['bgc_type'])
+                            fam_bgc_ids.add(bgc['bgc_id'])
+                            bgc_genomes.add(sc)
+                        if sc == focal_strain:
+                            if caz:
+                                focal_caz.update(caz['families'])
+                            if bgc:
+                                focal_bgc.add(bgc['bgc_id'])
+                        if genes_writer:
+                            genes_writer.writerow([
+                                fam, sc, t,
+                                ";".join(caz['families']) if caz else "",
+                                bgc['bgc_id'] if bgc else "",
+                                bgc['bgc_type'] if bgc else "",
+                            ])
 
             is_caz = len(fam_caz_fams) > 0
             is_bgc = len(fam_bgc_types) > 0
@@ -257,8 +303,34 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
                 'bgc_id': ";".join(sorted(fam_bgc_ids)) if fam_bgc_ids else "None",
                 'is_cazyme': "True" if is_caz else "False",
                 'cazyme_family': ";".join(sorted(fam_caz_fams)) if fam_caz_fams else "None",
-                'cazyme_class': ";".join(sorted(fam_caz_classes)) if fam_caz_classes else "Non-CAZyme"
+                'cazyme_class': ";".join(sorted(fam_caz_classes)) if fam_caz_classes else "Non-CAZyme",
+                'n_caz_genomes': len(caz_genomes),
+                'n_bgc_genomes': len(bgc_genomes),
+                'focal_caz': ";".join(sorted(focal_caz)) if focal_caz else "None",
+                'focal_bgc': ";".join(sorted(focal_bgc)) if focal_bgc else "None",
             }
+            family_rows.append({
+                'gene_family': fam,
+                'annotation': str(row.get("Annotation", "")),
+                'status': status,
+                'n_genomes': len(genomes),
+                'cazyme_family': family_meta[fam]['cazyme_family'],
+                'n_genomes_cazyme': len(caz_genomes),
+                'bgc_type': family_meta[fam]['bgc_type'],
+                'n_genomes_bgc': len(bgc_genomes),
+                'focal_cazyme_family': family_meta[fam]['focal_caz'] if focal_strain else "",
+                'focal_bgc_id': family_meta[fam]['focal_bgc'] if focal_strain else "",
+                'cazyme_genomes': ";".join(sorted(caz_genomes)),
+                'bgc_genomes': ";".join(sorted(bgc_genomes)),
+            })
+
+        if genes_fh:
+            genes_fh.close()
+            print(f"Saved per-gene family membership to {genes_csv_out}")
+        if family_csv_out:
+            Path(family_csv_out).parent.mkdir(parents=True, exist_ok=True)
+            pd.DataFrame(family_rows).to_csv(family_csv_out, index=False)
+            print(f"Saved {len(family_rows)} gene families with genome support to {family_csv_out}")
 
     else:
         warn(f"no pangenome matrix found at {pangenome_csv}; labelling nodes from the "
@@ -344,6 +416,8 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
     caz_fam_attr_id = str(max_id + 6)
     caz_cls_attr_id = str(max_id + 7)
     bgc_id_attr_id = str(max_id + 10)  # +8/+9 are the focal strain attributes
+    caz_n_attr_id = str(max_id + 11)
+    bgc_n_attr_id = str(max_id + 12)
 
     # Define new attribute elements ordered right after 'product'
     new_attrs = [
@@ -352,6 +426,8 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
         ET.Element(f"{tag_prefix}attribute", {'id': bgc_id_attr_id, 'title': 'bgc_id', 'type': 'string'}),
         ET.Element(f"{tag_prefix}attribute", {'id': caz_fam_attr_id, 'title': 'cazyme_family', 'type': 'string'}),
         ET.Element(f"{tag_prefix}attribute", {'id': caz_cls_attr_id, 'title': 'cazyme_class', 'type': 'string'}),
+        ET.Element(f"{tag_prefix}attribute", {'id': caz_n_attr_id, 'title': 'cazyme_n_genomes', 'type': 'integer'}),
+        ET.Element(f"{tag_prefix}attribute", {'id': bgc_n_attr_id, 'title': 'bgc_n_genomes', 'type': 'integer'}),
         ET.Element(f"{tag_prefix}attribute", {'id': is_bgc_attr_id, 'title': 'is_bgc', 'type': 'string'}),
         ET.Element(f"{tag_prefix}attribute", {'id': is_cazyme_attr_id, 'title': 'is_cazyme', 'type': 'string'}),
         ET.Element(f"{tag_prefix}attribute", {'id': overlap_attr_id, 'title': 'overlap_status', 'type': 'string'})
@@ -422,6 +498,12 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
                                           {'id': focal_attr_id, 'title': 'focal_strain', 'type': 'string'}))
         node_attributes.append(ET.Element(f"{tag_prefix}attribute",
                                           {'id': focal_lt_attr_id, 'title': 'focal_locus_tag', 'type': 'string'}))
+        focal_caz_attr_id = str(max_id + 13)
+        focal_bgc_attr_id = str(max_id + 14)
+        node_attributes.append(ET.Element(f"{tag_prefix}attribute",
+                                          {'id': focal_caz_attr_id, 'title': 'focal_cazyme_family', 'type': 'string'}))
+        node_attributes.append(ET.Element(f"{tag_prefix}attribute",
+                                          {'id': focal_bgc_attr_id, 'title': 'focal_bgc_id', 'type': 'string'}))
 
     nodes_query = './/g:node' if ns else './/node'
     edges_query = './/g:edge' if ns else './/edge'
@@ -505,6 +587,9 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
             focal_counts[presence] += 1
             ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': focal_attr_id, 'value': presence})
             ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': focal_lt_attr_id, 'value': focal_lt or 'None'})
+            if 'focal_caz' in meta:
+                ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': focal_caz_attr_id, 'value': meta['focal_caz']})
+                ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': focal_bgc_attr_id, 'value': meta['focal_bgc']})
 
         # Apply Gephi <viz:color> and <viz:size>; alpha must be 1 (PPanGGOLiN writes 0)
         set_viz(node, 'color', {**rgb(COLOR_HEX[cur_status], fade), 'a': '1.0'})
@@ -519,6 +604,9 @@ def inject_cazyme_and_bgc_to_gexf(gexf_in, pangenome_csv, cazyme_csv, gexf_out, 
         ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': is_cazyme_attr_id, 'value': meta['is_cazyme']})
         ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': caz_fam_attr_id, 'value': meta['cazyme_family']})
         ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': caz_cls_attr_id, 'value': meta['cazyme_class']})
+        if 'n_caz_genomes' in meta:
+            ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': caz_n_attr_id, 'value': str(meta['n_caz_genomes'])})
+            ET.SubElement(attvalues, f"{tag_prefix}attvalue", {'for': bgc_n_attr_id, 'value': str(meta['n_bgc_genomes'])})
 
     # Edges: light gray so they do not drown the node colours. With a focal
     # strain, its own adjacencies are drawn darker, tracing its genome
@@ -551,6 +639,9 @@ if __name__ == "__main__":
     ap.add_argument("--regions-csv", help="df_regions_antismash_<version>.csv, used if region GenBanks are unreadable")
     ap.add_argument("--gff-dir", help="directory with <genome_id>/<genome_id>.gff, used with --regions-csv")
     ap.add_argument("--focal-strain", default="", help="genome_id to highlight")
+    ap.add_argument("--family-csv", help="output table: genome support per gene family")
+    ap.add_argument("--genes-csv", help="output table: one row per gene with its family and genome")
     a = ap.parse_args()
     inject_cazyme_and_bgc_to_gexf(a.gexf_in, a.pangenome_csv, a.cazyme_csv, a.gexf_out, a.bgc_dir, a.overlap_csv,
-                                  focal_strain=a.focal_strain or None, regions_csv=a.regions_csv, gff_dir=a.gff_dir)
+                                  focal_strain=a.focal_strain or None, regions_csv=a.regions_csv, gff_dir=a.gff_dir,
+                                  family_csv_out=a.family_csv, genes_csv_out=a.genes_csv)
